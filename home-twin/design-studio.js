@@ -1,0 +1,24 @@
+import {createDesign,revise,stepDesign,validateDesign} from './design.js';
+import {createRenderer} from './renderer.js';
+export function setupDesignStudio({store,getBase}){
+ const $=id=>document.getElementById(id);
+ let base,design,renderer,selected=new Set(),before=false,indexVersion=null,recordVersion=null,busy=false;
+ function reset(){base=null;design=null;selected.clear();before=false;indexVersion=null;recordVersion=null;$('designObjects').replaceChildren();$('designSaved').replaceChildren();$('designName').value='';$('designIntent').value='';$('designStatus').textContent='';$('designCanvas').hidden=true;}
+ async function readIndex(){const r=await store.readJSON('designs/index.json');indexVersion=r?.version??null;const entries=r?.value??[];if(!Array.isArray(entries))throw Error('Invalid scenario index');$('designSaved').replaceChildren(new Option('בחרו תרחיש שמור',''));for(const e of entries){if(typeof e.id!=='string'||typeof e.name!=='string')continue;$('designSaved').append(new Option(e.name+' · V'+e.baseVersion,e.id));}return entries;}
+ function draw(){if(!design)return;const objects=before?base.objects:design.revisions[design.cursor];$('designCanvas').hidden=false;renderer??=createRenderer($('designCanvas'),$('designZoom'),{onPick:i=>{if(before||busy||i<0)return;selected.has(i)?selected.delete(i):selected.add(i);objectsList();}});renderer.load(objects.map((o,i)=>!before&&selected.has(i)?{...o,color:'#d99545'}:o));$('designMode').textContent=before?'הבית הקיים':'תרחיש עיצוב';$('designUndo').disabled=before||design.cursor===0;$('designRedo').disabled=before||design.cursor===design.revisions.length-1;for(const id of ['designColorApply','designMoveApply','designRemove'])$(id).disabled=before||!selected.size;}
+ function objectsList(){const items=design.revisions[design.cursor];$('designObjects').replaceChildren();for(const [i,o] of items.entries()){const label=document.createElement('label'),cb=document.createElement('input'),name=document.createElement('span');cb.type='checkbox';cb.checked=selected.has(i);cb.disabled=before;cb.onchange=()=>{cb.checked?selected.add(i):selected.delete(i);draw();};name.textContent=o.name;label.append(cb,name);$('designObjects').append(label);}draw();}
+ function use(d,m,version=null){base=m;design=d;recordVersion=version;selected.clear();before=false;$('designName').value=d.name;$('designIntent').value=d.intent||'';$('designCompare').textContent='הצגת הבית הקיים';objectsList();}
+ async function guard(fn){if(busy)return;busy=true;try{await fn();}catch(e){$('designStatus').textContent=e.message;}finally{busy=false;}}
+ async function refresh(){await guard(async()=>{await readIndex();if(!design){const m=await getBase();use(createDesign(m),m);}else draw();});}
+ function edit(e){if(before||!selected.size)return;design=revise(design,[...selected],e);selected.clear();objectsList();}
+ $('designNew').onclick=()=>guard(async()=>{if(design&&!confirm('לפתוח תרחיש חדש? שינויים שלא נשמרו יימחקו.'))return;const m=await getBase();use(createDesign(m),m);});
+ $('designSaved').onchange=()=>guard(async()=>{const id=$('designSaved').value;if(!id)return;if(!/^[a-f0-9-]{36}$/.test(id))throw Error('Invalid scenario ID');const r=await store.readJSON('designs/'+id+'.json');if(!r)throw Error('Scenario missing');const m=await getBase(r.value.baseVersion);use(validateDesign(r.value,m),m,r.version);});
+ $('designColorApply').onclick=()=>guard(()=>edit({type:'color',color:$('designColor').value}));
+ $('designMoveApply').onclick=()=>guard(()=>edit({type:'move',delta:['designX','designY','designZ'].map(id=>Number($(id).value))}));
+ $('designRemove').onclick=()=>guard(()=>{if(confirm('להסיר את הרכיבים המסומנים מהתרחיש בלבד?'))edit({type:'remove'});});
+ $('designUndo').onclick=()=>guard(()=>{design=stepDesign(design,-1);selected.clear();objectsList();});
+ $('designRedo').onclick=()=>guard(()=>{design=stepDesign(design,1);selected.clear();objectsList();});
+ $('designCompare').onclick=()=>guard(()=>{before=!before;selected.clear();$('designCompare').textContent=before?'הצגת התרחיש':'הצגת הבית הקיים';objectsList();});
+ $('designSave').onclick=()=>guard(async()=>{if(!design)throw Error('Create a scenario first');design={...design,name:$('designName').value.trim().slice(0,100),intent:$('designIntent').value.trim().slice(0,2000)};if(!design.name)throw Error('Give the scenario a name');validateDesign(design,base);const path='designs/'+design.id+'.json',entries=await readIndex();const saved=await store.writeJSON(path,design,{expectedVersion:recordVersion});recordVersion=saved.version;const next=entries.filter(x=>x.id!==design.id).concat({id:design.id,name:design.name,baseVersion:design.baseVersion});await store.writeJSON('designs/index.json',next,{expectedVersion:indexVersion});await readIndex();$('designSaved').value=design.id;$('designStatus').textContent='התרחיש נשמר. מודל הבית הקיים לא השתנה.';});
+ return {refresh,reset,draw};
+}
